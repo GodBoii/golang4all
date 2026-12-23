@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import {rehypeSanitizeBlogHtml} from './sanitizeHast.mjs';
+import {getNodeText, rehypeArticleHeadings} from './articleHeadings.mjs';
 import CodeBlock from '@theme/CodeBlock';
 import Mermaid from '@theme/Mermaid';
 import styles from './styles.module.css';
@@ -30,46 +31,6 @@ function getSectionLabel(section) {
     aliases[normalized] ||
     section ||
     'Community Blog';
-}
-
-function slugify(text) {
-  return text
-    .toLowerCase()
-    .trim()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/\s+/g, '-');
-}
-
-function extractHeadings(markdown) {
-  return markdown
-    .split('\n')
-    .filter((line) => /^#{2,3}\s+/.test(line))
-    .map((line) => {
-      const match = line.match(/^(#{2,3})\s+(.+)$/);
-
-      if (!match) {
-        return null;
-      }
-
-      const level = match[1].length;
-      const text = match[2].replace(/[*_`]/g, '');
-      const id = slugify(text);
-
-      return {
-        level,
-        text,
-        id,
-      };
-    })
-    .filter(Boolean);
-}
-
-function getNodeText(node) {
-  if (node.type === 'text') {
-    return node.value;
-  }
-
-  return (node.children || []).map(getNodeText).join('');
 }
 
 function rehypeCompactCreditBrandSections() {
@@ -134,6 +95,60 @@ function getPostExcerpt(markdown) {
   return `${text.slice(0, 157).replace(/\s+\S*$/, '')}…`;
 }
 
+const ArticleMarkdown = React.memo(function ArticleMarkdown({content}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      rehypePlugins={[
+        rehypeRaw,
+        rehypeSanitizeBlogHtml,
+        rehypeArticleHeadings,
+        rehypeCompactCreditBrandSections,
+      ]}
+      components={{
+        pre: ({children}) => {
+          const codeElement = React.Children.toArray(children).find(
+            React.isValidElement,
+          );
+
+          if (!codeElement) {
+            return <pre>{children}</pre>;
+          }
+
+          const code = codeElement.props.children;
+          if (typeof code !== 'string') {
+            return <pre>{children}</pre>;
+          }
+
+          const languageClass = codeElement.props.className || '';
+          const language = languageClass.match(
+            /(?:^|\s)language-([\w-]+)/,
+          )?.[1];
+
+          if (language?.toLowerCase() === 'mermaid') {
+            return <Mermaid value={code} />;
+          }
+
+          return (
+            <CodeBlock language={language} showLineNumbers>
+              {code}
+            </CodeBlock>
+          );
+        },
+
+        img: ({src, alt}) => (
+          <img
+            src={src}
+            alt={alt || ''}
+            className={styles.postImage}
+          />
+        ),
+      }}>
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 export default function Blog() {
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -189,10 +204,17 @@ export default function Blog() {
     return posts.filter((post) => post.section === activeSection);
   }, [posts, activeSection]);
 
-  const headings = useMemo(
-    () => (activePost ? extractHeadings(activePost.content) : []),
-    [activePost],
-  );
+  const [headings, setHeadings] = useState([]);
+  const readArticleHeadings = useCallback((article) => {
+    if (article && activePost) {
+      const items = Array.from(article.querySelectorAll('h2[id], h3[id]'), (heading) => ({
+        level: Number(heading.tagName.slice(1)),
+        text: heading.textContent.trim(),
+        id: heading.id,
+      }));
+      setHeadings(items.filter(({text}) => text));
+    }
+  }, [activePost]);
 
   function navigate(url) {
     window.history.pushState({}, '', url);
@@ -302,65 +324,8 @@ export default function Blog() {
                   </div>
                 </header>
 
-                <div className={styles.markdown}>
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    rehypePlugins={[
-                      rehypeRaw,
-                      rehypeSanitizeBlogHtml,
-                      rehypeCompactCreditBrandSections,
-                    ]}
-                    components={{
-                      h2: ({children}) => {
-                        const text = String(children);
-                        return <h2 id={slugify(text)}>{children}</h2>;
-                      },
-
-                      h3: ({children}) => {
-                        const text = String(children);
-                        return <h3 id={slugify(text)}>{children}</h3>;
-                      },
-
-                      pre: ({children}) => {
-                        const codeElement = React.Children.toArray(children).find(
-                          React.isValidElement,
-                        );
-
-                        if (!codeElement) {
-                          return <pre>{children}</pre>;
-                        }
-
-                        const code = codeElement.props.children;
-                        if (typeof code !== 'string') {
-                          return <pre>{children}</pre>;
-                        }
-
-                        const languageClass = codeElement.props.className || '';
-                        const language = languageClass.match(
-                          /(?:^|\s)language-([\w-]+)/,
-                        )?.[1];
-
-                        if (language?.toLowerCase() === 'mermaid') {
-                          return <Mermaid value={code} />;
-                        }
-
-                        return (
-                          <CodeBlock language={language} showLineNumbers>
-                            {code}
-                          </CodeBlock>
-                        );
-                      },
-
-                      img: ({src, alt}) => (
-                        <img
-                          src={src}
-                          alt={alt || ''}
-                          className={styles.postImage}
-                        />
-                      ),
-                    }}>
-                    {activePost.content}
-                  </ReactMarkdown>
+                <div className={styles.markdown} ref={readArticleHeadings}>
+                  <ArticleMarkdown content={activePost.content} />
                 </div>
 
                 <button className={styles.backButton} onClick={goBack}>
